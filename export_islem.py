@@ -172,7 +172,7 @@ ATIK_ADR: dict[str, dict] = {
     "14 06 04*": {"un_no": "3077", "sinif": "9", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ÇEVRE İÇİN TEHLİKELİ MADDE, KATI"},
     "14 06 05*": {"un_no": "3077", "sinif": "9", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ÇEVRE İÇİN TEHLİKELİ MADDE, KATI"},
     "15 01 10*": {"un_no": "3509", "sinif": "9", "pg": "-", "tasimaKategorisi": 4, "sevkiyat_adi": "BOŞ, TEMİZLENMEMİŞ AMBALAJ"},
-    "15 01 11*": {"un_no": "1950", "sinif": "2", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ADR SINIFLANDI: 2"},
+    "15 01 11*": {"un_no": "3077", "sinif": "9", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ÇEVREYE ZARARLI MADDE, KATI, B.B.B."},
     "15 02 02*": {"un_no": "1373", "sinif": "4.2", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ADR SINIFLANDI: 4.2"},
     "16 01 04*": {"un_no": "3077", "sinif": "9", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ÇEVRE İÇİN TEHLİKELİ MADDE, KATI"},
     "16 01 07*": {"un_no": "3077", "sinif": "9", "pg": "III", "tasimaKategorisi": 3, "sevkiyat_adi": "ÇEVRE İÇİN TEHLİKELİ MADDE, KATI"},
