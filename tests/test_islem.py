@@ -1,5 +1,6 @@
 """Muafiyet, tarih/miktar okuma ve liste güncelleme regresyon testleri."""
 import io
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -63,7 +64,7 @@ def test_bos_tarih_cokmez(tmp_path):
 
 @pytest.mark.parametrize("kod", ["080111", "080111*", "08.01.11*", "08 01 11*", "80111", "08 01 11 *"])
 def test_atik_kodu_bicimleri(kod):
-    assert e._atik_adr_bul(kod)["un_no"] == "1263"
+    assert e._atik_adr_bul(kod)["un_no"] == "3077"
 
 
 @pytest.mark.parametrize("ham,beklenen", [
@@ -77,7 +78,8 @@ def test_firma(ham, beklenen):
 @pytest.mark.parametrize("kod,miktar,beklenen", [
     ("13 01 01*", 1, "HAYIR"),              # kategori 0
     ("99 99 99*", 900, e.KONTROL_ET),       # bilinmeyen kod
-    ("08 01 11*", 200, "EVET"), ("08 01 11*", 333, "EVET"), ("08 01 11*", 334, "HAYIR"),
+    ("08 01 19*", 200, "EVET"), ("08 01 19*", 333, "EVET"), ("08 01 19*", 334, "HAYIR"),
+    ("16 01 11*", 5, e.KONTROL_ET),         # Tablo A'da kategori yok
     ("10 01 04*", 1000, "EVET"), ("10 01 04*", 1001, "HAYIR"),
     ("10 01 04*", None, e.KONTROL_ET), ("10 01 04*", "abc", e.KONTROL_ET),
     ("15 01 10*", 9000, "EVET")])           # kategori 4
@@ -94,9 +96,18 @@ def test_adr_tablosu_bicimi():
     assert len(e.ATIK_ADR) == 408
     for kod, v in e.ATIK_ADR.items():
         assert re.fullmatch(r"\d{4}", v["un_no"]), kod
-        assert v["tasimaKategorisi"] in range(5), kod
         assert "SINIFLANDI" not in v["sevkiyat_adi"], kod
-        assert v["un_no"] != "1263" or v["sevkiyat_adi"] == "BOYA"
+
+
+def test_adr_tablosu_yonetim_sistemiyle_ayni():
+    veri = json.loads((KOK / "tests" / "tablo_a.json").read_text(encoding="utf-8"))
+    assert set(veri["katalog"]) == set(e.ATIK_ADR)
+    for kod, (un, pg) in veri["katalog"].items():
+        v = e.ATIK_ADR[kod]
+        kategori = "" if v["tasimaKategorisi"] is None else str(v["tasimaKategorisi"])
+        assert v["un_no"] == un, kod
+        assert [v["sinif"], v["pg"], kategori] in veri["tablo_a"][un], kod
+        assert pg in (None, v["pg"]), kod
 
 
 def pdf_yukler(monkeypatch, tmp_path, *detaylar):
