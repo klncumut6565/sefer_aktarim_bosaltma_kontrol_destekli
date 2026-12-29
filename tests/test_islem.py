@@ -1,6 +1,7 @@
 """Muafiyet, tarih/miktar okuma ve liste güncelleme regresyon testleri."""
 import io
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -169,7 +170,7 @@ def test_gonderim_guncelleme_mevcut_satiri_korur(tmp_path):
     wb.save(o1)
     yeni, _ = giden(tmp_path, *[(f"F{i}", "080111", 10, f"34B{i}", datetime(2026, 9, 1 + i)) for i in range(3)])
     sonuc = gx.process_export(o1, yeni, o2, "BBB")
-    assert sonuc == {"eklenen": 3, "atlanan": 0, "toplam": 4}
+    assert (sonuc["eklenen"], sonuc["atlanan"], sonuc["toplam"]) == (3, 0, 4)
     ws = openpyxl.load_workbook(o2).active
     satir, = [r for r in ws.iter_rows(min_row=6) if r[13].value == "E1"]
     assert [x.value for x in satir][1:] == onceki[1:]
@@ -209,3 +210,84 @@ def test_kontrol_formu_onayi(tmp_path, onayli):
 def test_logosuz_form_pikseli_saydam():
     for m in (docx_doldur, gonderim_doldur):
         assert Image.open(io.BytesIO(m._SAYDAM_PIKSEL)).convert("RGBA").getpixel((0, 0))[3] == 0
+
+
+def test_yildiz_yalniz_tehlikeli_koda():
+    assert e._normalize_atik_kodu("150101") == "15 01 01"
+    assert e._normalize_atik_kodu("15 01 10") == "15 01 10*"
+    assert e._normalize_atik_kodu("99 99 99*") == "99 99 99*"
+
+
+def test_ayni_gun_plaka_farkli_tasiyici_dosya_adi(tmp_path):
+    g, _ = e.export_oku(export(tmp_path / "x.xlsx", [
+        ["E1", "13 02 05*", 1, "1234 - T1", "34A", "1234 - A", T],
+        ["E2", "13 02 05*", 1, "1234 - T2", "34A", "1234 - A", T]]))
+    assert len({x.dosya_adi_parcasi for x in g}) == 2
+
+
+def test_gonderim_kismen_mevcut_grup(tmp_path):
+    ilk, _ = giden(tmp_path, ("E1", "13 02 05*", 600, "34A", T))
+    o1, o2 = tmp_path / "o1.xlsx", tmp_path / "o2.xlsx"
+    gx.process_export(KOK / "bos_gonderim_sablon.xlsx", ilk, o1, yeni_liste=True)
+    tam, _ = giden(tmp_path, ("E1", "13 02 05*", 600, "34A", T), ("E2", "13 02 05*", 600, "34A", T))
+    r = gx.process_export(o1, tam, o2)
+    assert (r["eklenen"], r["atlanan"], r["toplam"]) == (1, 0, 2)
+    satirlar = [[x[c - 1].value for c in (14, 15, 19)] for x in openpyxl.load_workbook(o2).active.iter_rows(min_row=6)]
+    assert ["E1", "EVET", 600] in satirlar                  # eski satır aynen
+    assert ["E2", "HAYIR", 600] in satirlar                 # araç toplamı 1200
+    assert len(r["uyarilar"]) == 1 and "E1" in r["uyarilar"][0]
+    tekrar = gx.process_export(o2, tam, tmp_path / "o3.xlsx")
+    assert (tekrar["eklenen"], tekrar["atlanan"], tekrar["yeni_gruplar"]) == (0, 1, [])
+
+
+def test_gelen_kismen_mevcut_grup(tmp_path):
+    def gruplar(*nolar):
+        g, _ = e.gelen_oku(export(tmp_path / "y.xlsx", [
+            [n, "13 02 05*", 600, "1234 - T", "34A", "1234 - U", T] for n in nolar], "Üretici", "Yükleme Zamanı"))
+        return c.yuk_gruplari_gelen_excelden(g, "TESIS")
+    b1, b2 = tmp_path / "b1.xlsx", tmp_path / "b2.xlsx"
+    c.process_pdfs(KOK / "bos_sablon.xlsx", [], b1, sefer_gruplari=gruplar("G1"))
+    r = c.process_pdfs(b1, [], b2, sefer_gruplari=gruplar("G1", "G2"))
+    ws = openpyxl.load_workbook(b2).active
+    assert [(ws.cell(s, 9).value, ws.cell(s, 19).value) for s in (6, 7)] == [("G1", "EVET"), ("G2", "HAYIR")]
+    assert ws["I8"].value is None and len(r["uyarilar"]) == 1
+    assert c.process_pdfs(b2, [], tmp_path / "b3.xlsx", sefer_gruplari=gruplar("G1", "G2"))["atlanan"] == 1
+
+
+def test_basarisiz_donusumde_eski_pdf_verilmez(tmp_path, monkeypatch):
+    sahte = tmp_path / "soffice"
+    sahte.write_text("#!/bin/sh\nexit 1\n")
+    sahte.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    (tmp_path / "k.docx").write_bytes(b"yeni")
+    (tmp_path / "k.pdf").write_bytes(b"eski")
+    assert c.docx_to_pdf_batch([tmp_path / "k.docx"], tmp_path) == {tmp_path / "k.docx": None}
+
+
+@pytest.mark.parametrize("tarihler,adet", [
+    ({}, 0),
+    ({"tmfb": "05.09.2026", "yangin_tup": "06.09.2026"}, 0),           # sefer günü hâlâ geçerli
+    ({"tmfb": "04.09.2026"}, 1), ({"yangin_tup": "2026-09-06"}, 1),
+    ({"ara_muayene": "01.01.2022", "periyodik_muayene": "01.01.2025"}, 0),
+    ({"ara_muayene": "01.01.2023"}, 1), ({"periyodik_muayene": "01.01.2020"}, 1),
+    ({"ara_muayene": "01.01.2025", "periyodik_muayene": "01.01.2022"}, 0),
+    ({"ara_muayene": "29.02.2024"}, 0), ({"periyodik_muayene": "01.01.2030"}, 0)])
+def test_gecerlilik_uyarilari(tarihler, adet):
+    assert len(c.gecerlilik_uyarilari(tarihler, T)) == adet
+
+
+def test_gecerlilik_uyarisi_sonuca_yansir(tmp_path):
+    yuk = c.Yuk("1", "34A", T, "", "T", "", "G", "", "A", "3082", "X", 5, plaka_sabit="34A")
+    r = c.process_pdfs(KOK / "bos_sablon.xlsx", [], tmp_path / "b.xlsx", sefer_gruplari=[("1", [yuk], "34A")],
+                       ek_tarihler={"34A": {"tmfb": "01.01.2026"}})
+    assert len(r["uyarilar"]) == 1 and r["uyarilar"][0].startswith("34A / 1: TMFB süresi dolmuş")
+
+
+def test_eski_gecici_klasorler(tmp_path):
+    for ad, yas in ((c.GECICI_ONEK + "eski", 13), (c.GECICI_ONEK + "yeni", 1), ("baska", 99)):
+        (tmp_path / ad).mkdir()
+        (tmp_path / ad / "f").write_text("x")
+        zaman = (tmp_path / ad).stat().st_mtime - yas * 3600
+        os.utime(tmp_path / ad, (zaman, zaman))
+    assert c.eski_klasorleri_temizle(tmp_path) == 1
+    assert {x.name for x in tmp_path.iterdir()} == {c.GECICI_ONEK + "yeni", "baska"}

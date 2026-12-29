@@ -15,7 +15,9 @@ import io
 import logging
 import os
 import re
+import shutil
 import sys
+import time
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
@@ -53,6 +55,7 @@ def yuk_gruplari_gelen_excelden(gonderimler: list, alici_unvan: str,
         for s in g._satirlar:
             yukler.append(Yuk(
                 sefer_no=g.tasima_nolari_str,
+                tasima_no=s['tasima_no'],
                 plaka=g.plaka,
                 tarih=g.tarih,
                 src_sofor="",
@@ -150,6 +153,7 @@ class Yuk:
     muayene_tarihi: Optional[datetime] = None
     muafiyet: str = ""
     bildirim: Optional[datetime] = None   # Sefer bildirim tarih/saati
+    tasima_no: str = ""               # Gelen atık: satırın kendi taşıma no'su
     mevcut_denetim: str = ""          # Mevcut listeden okunan bildirim denetim metni
     elle_hucreler: Optional[dict] = None   # ELLE_SUTUNLAR: sütun → (değer, sayı biçimi)
     kontrol_dokumani_yolu: str = ""   # Sefer No hücresine eklenecek köprünün hedef yolu (göreceli)
@@ -330,7 +334,7 @@ def _read_existing(ws):
             continue        # boş satır veya imza bloğu
         sn = "" if raw is None else str(raw)
         if sn:
-            sefer_nolar.add(sn)
+            sefer_nolar.update(n.strip() for n in sn.split(",") if n.strip())
         tv = ws.cell(row=row, column=COL["tasima_tarihi"]).value
         def cv(c): return ws.cell(row=row, column=c).value
         mik = cv(COL["miktar"]) or 0
@@ -475,7 +479,6 @@ def docx_to_pdf_batch(docx_paths: list[Path], cikti_klasor: Path, parca_boyu: in
     dict[Path, Optional[Path]] döner: her giriş .docx yolu -> üretilen .pdf
     yolu (başarısızsa None).
     """
-    import shutil
     import subprocess
 
     sonuc: dict = {p: None for p in docx_paths}
@@ -498,8 +501,13 @@ def docx_to_pdf_batch(docx_paths: list[Path], cikti_klasor: Path, parca_boyu: in
                 + [str(p) for p in dosyalar],
                 check=True, capture_output=True, timeout=timeout_sn,
             )
-        except Exception:
-            pass  # sonuç kontrolü zaten aşağıda dosya varlığına bakarak yapılıyor
+        except Exception as exc:
+            # Sonuç aşağıda dosya varlığıyla kontrol ediliyor; neden loga düşsün
+            log.warning("LibreOffice dönüşüm hatası: %s", exc)
+
+    # Önceki çalıştırmadan kalan PDF, başarısız dönüşümde yenisi sanılmasın
+    for p in gecerli:
+        (cikti_klasor / (p.stem + ".pdf")).unlink(missing_ok=True)
 
     for i in range(0, len(gecerli), parca_boyu):
         parca = gecerli[i:i + parca_boyu]
@@ -517,6 +525,62 @@ def docx_to_pdf_batch(docx_paths: list[Path], cikti_klasor: Path, parca_boyu: in
         if pdf_yolu.is_file():
             sonuc[p] = pdf_yolu
     return sonuc
+
+
+def _yil_ekle(t: datetime, yil: int) -> datetime:
+    try:
+        return t.replace(year=t.year + yil)
+    except ValueError:                      # 29 Şubat
+        return t.replace(year=t.year + yil, day=28)
+
+
+def gecerlilik_uyarilari(tarihler: dict[str, str], sefer_tarihi: Optional[datetime]) -> list[str]:
+    """Araç belge tarihlerini sefer tarihine göre denetler, uyarı metinleri döner.
+
+    tarihler anahtarları: yangin_tup, tmfb, adr_uygunluk (son geçerlilik) ve
+    ara_muayene, periyodik_muayene. Muayene alanına yapılan ya da gelecek
+    muayene tarihi yazılabildiğinden yalnızca kesin gecikme bildirilir:
+    son muayeneden 3, son periyodik muayeneden 6 yıl geçmişse (ADR 6.8.2.4).
+    """
+    gun = (sefer_tarihi or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    etiketler = {"yangin_tup": "Yangın tüpü", "tmfb": "TMFB", "adr_uygunluk": "ADR uygunluk belgesi",
+                 "ara_muayene": "Ara muayene", "periyodik_muayene": "Periyodik muayene"}
+    uyarilar, okunan = [], {}
+    for anahtar, etiket in etiketler.items():
+        ham = (tarihler.get(anahtar) or "").strip()
+        if not ham:
+            continue
+        try:
+            okunan[anahtar] = datetime.strptime(ham, "%d.%m.%Y")
+        except ValueError:
+            uyarilar.append(f"{etiket} tarihi okunamadı: {ham} (GG.AA.YYYY olmalı)")
+    for anahtar in ("yangin_tup", "tmfb", "adr_uygunluk"):
+        if anahtar in okunan and okunan[anahtar] < gun:
+            uyarilar.append(f"{etiketler[anahtar]} süresi dolmuş: {okunan[anahtar]:%d.%m.%Y} "
+                            f"(sefer {gun:%d.%m.%Y})")
+    periyodik = okunan.get("periyodik_muayene")
+    muayeneler = [okunan[k] for k in ("ara_muayene", "periyodik_muayene") if k in okunan]
+    if periyodik and _yil_ekle(periyodik, 6) < gun:
+        uyarilar.append(f"Periyodik muayenenin üzerinden 6 yıl geçmiş: {periyodik:%d.%m.%Y}")
+    elif muayeneler and _yil_ekle(max(muayeneler), 3) < gun:
+        uyarilar.append(f"Son tank muayenesinin üzerinden 3 yıl geçmiş: {max(muayeneler):%d.%m.%Y}")
+    return uyarilar
+
+
+GECICI_ONEK = "sefer_aktarim_"
+
+
+def eski_klasorleri_temizle(kok: Path, saat: float = 12) -> int:
+    """Belirtilen süredir kullanılmayan oturum klasörlerini siler, sayısını döner."""
+    sinir, silinen = time.time() - saat * 3600, 0
+    for k in Path(kok).glob(GECICI_ONEK + "*"):
+        try:
+            if k.is_dir() and not k.is_symlink() and k.stat().st_mtime < sinir:
+                shutil.rmtree(k)
+                silinen += 1
+        except OSError as exc:
+            log.warning("Geçici klasör silinemedi (%s): %s", k.name, exc)
+    return silinen
 
 
 def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log_cb=None, 
@@ -557,6 +621,7 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
 
     yeni, atlanan, eklenen = [], 0, 0
     docx_uretilen = 0
+    uyarilar = []
     uretilen_dosyalar = []  # [{"sefer_no": ..., "docx": Path, "pdf": Path|None}, ...]
 
     kaynak = []
@@ -572,9 +637,25 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
     for sn, yukler, plaka_sabit in kaynak:
         if not yukler:
             continue
-        if sn in sefer_nolar:
+        nolar = [n.strip() for n in sn.split(",") if n.strip()]
+        cakisan = [n for n in nolar if n in sefer_nolar]
+        if nolar and len(cakisan) == len(nolar):
             emit(f"  ⚠ Sefer {sn} zaten mevcut, atlandı.")
             atlanan += 1; continue
+        if cakisan:
+            # Gelen atık grubunun bir kısmı listede: yalnızca yeni taşımalar eklenir.
+            # Muafiyet metni aracın tamamına göre hesaplandığı için değişmez.
+            yukler = [y for y in yukler if y.tasima_no not in sefer_nolar]
+            sn = ", ".join(n for n in nolar if n not in sefer_nolar)
+            for y in yukler:
+                y.sefer_no = sn
+            emit(f"  ⚠ {', '.join(cakisan)} zaten mevcut, grubun kalanı ekleniyor.")
+            for m in mevcut:
+                if ({n.strip() for n in m.sefer_no.split(",")} & set(cakisan)
+                        and m.muafiyet != yukler[0].muafiyet):
+                    uyarilar.append(
+                        f"{m.sefer_no}: listede muafiyet '{m.muafiyet}', ancak aynı araca {sn} "
+                        f"eklenince sonuç '{yukler[0].muafiyet}'. Eski satırı kontrol edin.")
 
         # Muayene tarihi ekle (varsa)
         muayene_tarihi = None
@@ -587,7 +668,10 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
             for y in yukler:
                 y.muayene_tarihi = muayene_tarihi
 
-        yeni.extend(yukler); sefer_nolar.add(sn); eklenen += 1
+        yeni.extend(yukler); sefer_nolar.update(n.strip() for n in sn.split(",") if n.strip()); eklenen += 1
+        uyarilar += [f"{plaka_sabit or yukler[0].plaka} / {sn}: {u}" for u in gecerlilik_uyarilari(
+            {**(ek_tarihler or {}).get(plaka_sabit, {}),
+             "ara_muayene": (muayene_tarihleri or {}).get(plaka_sabit, "")}, yukler[0].tarih)]
         emit(f"  ✓ Sefer {sn} — {len(yukler)} satır eklenecek.")
 
         # ---- Boşaltma Kontrol Dökümanı (.docx / .pdf) üretimi ----
@@ -669,7 +753,8 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
     if not yeni:
         emit("Eklenecek yeni sefer bulunamadı.")
         return {"eklenen": 0, "atlanan": atlanan, "toplam": len(mevcut),
-                "docx_uretilen": docx_uretilen, "uretilen_dosyalar": uretilen_dosyalar}
+                "docx_uretilen": docx_uretilen, "uretilen_dosyalar": uretilen_dosyalar,
+                "uyarilar": list(dict.fromkeys(uyarilar))}
 
     tum = sorted(mevcut + yeni, key=lambda y: y.sort_key())
     _rewrite(ws, tum, style)
@@ -699,7 +784,8 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
     wb.save(output_path)
     emit(f"✅ Kaydedildi → {output_path.name}  ({eklenen} yeni sefer, {len(tum)} toplam satır)")
     return {"eklenen": eklenen, "atlanan": atlanan, "toplam": len(tum),
-            "docx_uretilen": docx_uretilen, "uretilen_dosyalar": uretilen_dosyalar}
+            "docx_uretilen": docx_uretilen, "uretilen_dosyalar": uretilen_dosyalar,
+                "uyarilar": list(dict.fromkeys(uyarilar))}
 
 
 # ---------------------------------------------------------------------------

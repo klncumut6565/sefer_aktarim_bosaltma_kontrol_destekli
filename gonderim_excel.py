@@ -234,7 +234,8 @@ def process_export(
     False ise (mevcut listeyi güncelleme) şablondaki satırlar okunup korunur.
 
     Returns:
-        {'eklenen': int, 'atlanan': int, 'toplam': int}
+        {'eklenen': int, 'atlanan': int, 'toplam': int,
+         'yeni_gruplar': list[AtikGonderim], 'uyarilar': list[str]}
     """
     def emit(msg):
         if log_cb:
@@ -249,17 +250,27 @@ def process_export(
         if taninmayan:
             emit(f'  ⚠ Mevcut listede sıra no ve taşıma no içermeyen {taninmayan} satır aktarılmadı.')
 
-    yeni = []
+    yeni, uyarilar = [], []
     atlanan = 0
     for g in gonderimler:
-        # Herhangi bir taşıma no'su zaten varsa atla
-        cakisan = any(no in mevcut_tasima_nolar for no in g.tasima_nolari)
-        if cakisan:
+        cakisan = [no for no in g.tasima_nolari if no in mevcut_tasima_nolar]
+        if len(cakisan) == len(g.tasima_nolari):
             emit(f'  ⚠ {g.tasima_nolari_str} zaten mevcut, atlandı.')
             atlanan += 1
-        else:
-            yeni.append(g)
-            emit(f'  ✓ {g.tasima_nolari_str} — {g.tarih_str} / {g.plaka} ({g.miktar_kg:.0f} kg)')
+            continue
+        if cakisan:
+            # Yalnızca listede olmayan taşımalar eklenir
+            mevcut_nolar = ', '.join(cakisan)
+            g = g.kalan(mevcut_tasima_nolar)
+            emit(f'  ⚠ {mevcut_nolar} zaten mevcut, grubun kalanı ekleniyor.')
+            for m in mevcut_gonderimler:
+                eski = str(m.mevcut_hucreler[COL['muafiyet']][0] or '')
+                if set(m.tasima_nolari) & set(cakisan) and eski != g.muafiyet:
+                    uyarilar.append(
+                        f"{m.tasima_nolari_str}: listede muafiyet '{eski}', ancak aynı araca "
+                        f"{g.tasima_nolari_str} eklenince sonuç '{g.muafiyet}'. Eski satırı kontrol edin.")
+        yeni.append(g)
+        emit(f'  ✓ {g.tasima_nolari_str} — {g.tarih_str} / {g.plaka} ({g.miktar_kg:.0f} kg)')
 
     tum = sorted(mevcut_gonderimler + yeni, key=lambda g: g.tarih or datetime.min)
     _rewrite(ws, tum, stil, gonderici_adi=gonderici_adi, logo_bytes=logo_bytes)
@@ -294,4 +305,5 @@ def process_export(
         emit(f'❌ HATA: Excel kaydedilemedi: {e}')
         raise
     
-    return {'eklenen': len(yeni), 'atlanan': atlanan, 'toplam': len(tum)}
+    return {'eklenen': len(yeni), 'atlanan': atlanan, 'toplam': len(tum),
+            'yeni_gruplar': yeni, 'uyarilar': uyarilar}

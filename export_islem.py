@@ -439,14 +439,19 @@ ATIK_ADR: dict[str, dict] = {
 }
 # Farklı yazımları tek biçime getir (ör. "080111", "08.01.11*" → "08 01 11*")
 def _normalize_atik_kodu(kod: str) -> str:
-    """'080111', '080111*', '08.01.11*', '80111' → '08 01 11*' formatına çevirir."""
+    """'080111', '080111*', '08.01.11*', '80111' → '08 01 11*' formatına çevirir.
+
+    Yıldız (tehlikeli atık) yalnızca dosyada varsa ya da kod ATIK_ADR
+    tablosundaysa yazılır; tehlikesiz '15 01 01' yıldızsız kalır.
+    """
     kod = str(kod).strip()
     if re.fullmatch(r'[\d\s.\-]+\*?', kod):
         rakam = re.sub(r'\D', '', kod)
         if len(rakam) == 5:          # Excel baştaki sıfırı düşürmüş
             rakam = '0' + rakam
         if len(rakam) == 6:
-            return f"{rakam[:2]} {rakam[2:4]} {rakam[4:]}*"
+            sade = f"{rakam[:2]} {rakam[2:4]} {rakam[4:]}"
+            return sade + '*' if kod.endswith('*') or sade + '*' in ATIK_ADR else sade
     return kod
 
 
@@ -616,9 +621,13 @@ class AtikGonderim:
     # Güncellenen Excel'den okunan satırın hücreleri: sütun → (değer, sayı biçimi).
     # Doluysa satır yeniden hesaplanmaz, olduğu gibi geri yazılır.
     mevcut_hucreler: Optional[dict] = None
+    # Grubun bir kısmı listede zaten varsa, aracın TAMAMI için hesaplanmış metin
+    arac_muafiyeti: str = ''
 
     @property
     def muafiyet(self) -> str:
+        if self.arac_muafiyeti:
+            return self.arac_muafiyeti
         return _muafiyet_metni(self._satirlar or [{
             'miktar': self.miktar_kg, 'tasima_kategorisi': self.tasima_kategorisi}])
 
@@ -640,12 +649,59 @@ class AtikGonderim:
         """Gönderim Kontrol Formu dosya adı için güvenli parça."""
         tarih = self.tarih.strftime('%Y%m%d') if self.tarih else 'bilinmeyen'
         plaka = re.sub(r'[^\w]', '', self.plaka)
-        return f'{tarih}_{plaka}'
+        no = re.sub(r'[^\w]', '', self.tasima_nolari[0]) if self.tasima_nolari else ''
+        return f'{tarih}_{plaka}_{no}'      # no: aynı gün/plakadaki gruplar çakışmasın
+
+    def kalan(self, mevcut_nolar: set[str]) -> 'AtikGonderim':
+        """Listede zaten olan taşıma no'ları çıkarılmış grubu döner.
+
+        Muafiyet ADR 1.1.3.6'ya göre aracın toplamına bağlı olduğundan,
+        çıkarılan satırlar dahil tüm grubun sonucu korunur.
+        """
+        yeni = _grup_olustur([s for s in self._satirlar if s['tasima_no'] not in mevcut_nolar])
+        yeni.arac_muafiyeti = self.muafiyet
+        return yeni
 
 
 # ---------------------------------------------------------------------------
 # Ana işleme fonksiyonu
 # ---------------------------------------------------------------------------
+def _grup_olustur(satirlar: list[dict]) -> AtikGonderim:
+    """Aynı tarih+plaka+taşıyıcıya ait ham satırları tek gruba dönüştürür."""
+    ilk = satirlar[0]
+    # Toplam miktar, en kısıtlı kategori (en küçük sayı = en kısıtlı)
+    toplam_miktar = sum(s['miktar'] for s in satirlar)
+    min_kategori = min((s['tasima_kategorisi'] for s in satirlar
+                        if s['tasima_kategorisi'] is not None), default=None)
+    # Sıra koruyarak tekrarsız listeler
+    seen_atik, seen_no, seen_un = set(), set(), []
+    atik_listesi, no_listesi, un_listesi = [], [], []
+    for s in satirlar:
+        if s['atik_norm'] not in seen_atik:
+            seen_atik.add(s['atik_norm'])
+            atik_listesi.append(s['atik_norm'])
+        if s['tasima_no'] not in seen_no:
+            seen_no.add(s['tasima_no'])
+            no_listesi.append(s['tasima_no'])
+        if s['un_no'] and s['un_no'] not in seen_un:
+            seen_un.append(s['un_no'])
+            un_listesi.append(s['un_no'])
+
+    return AtikGonderim(
+        tarih=ilk['tarih'],
+        tasiyici=ilk['tasiyici'],
+        plaka=ilk['plaka'],
+        alici=ilk.get('alici', ''),
+        gonderen=', '.join(dict.fromkeys(s['gonderen'] for s in satirlar if s.get('gonderen'))),
+        atik_kodlari=atik_listesi,
+        tasima_nolari=no_listesi,
+        un_nolar=un_listesi,
+        miktar_kg=toplam_miktar,
+        tasima_kategorisi=min_kategori,
+        _satirlar=satirlar,
+    )
+
+
 def _export_dosyasi_oku(
     dosya_path: str | Path, dosya_adi: str, karsi_taraf: str,
     karsi_baslik: str, tarih_basliklari: tuple[str, ...],
@@ -729,7 +785,8 @@ def _export_dosyasi_oku(
 
         adr = _atik_adr_bul(atik_ham)
         if adr is None:
-            uyarilar.append(f"Bilinmeyen atık kodu: {atik_ham} (Taşıma No: {tasima_no})")
+            aciklama = "" if atik_norm.endswith('*') else " — yıldızsız, tehlikesiz atık olabilir"
+            uyarilar.append(f"Bilinmeyen atık kodu: {atik_ham} (Taşıma No: {tasima_no}){aciklama}")
 
         tarih_gun = tarih.date() if tarih else None
         grup_key = (tarih_gun, plaka.upper(), tasiyici)
@@ -750,41 +807,7 @@ def _export_dosyasi_oku(
             karsi_taraf: karsi_firma,
         })
 
-    # Her grubu AtikGonderim nesnesine dönüştür
-    gonderimler: list[AtikGonderim] = []
-    for grup_key, satirlar in gruplar.items():
-        ilk = satirlar[0]
-        # Toplam miktar, en kısıtlı kategori (en küçük sayı = en kısıtlı)
-        toplam_miktar = sum(s['miktar'] for s in satirlar)
-        min_kategori = min((s['tasima_kategorisi'] for s in satirlar
-                            if s['tasima_kategorisi'] is not None), default=None)
-        # Sıra koruyarak tekrarsız listeler
-        seen_atik, seen_no, seen_un = set(), set(), []
-        atik_listesi, no_listesi, un_listesi = [], [], []
-        for s in satirlar:
-            if s['atik_norm'] not in seen_atik:
-                seen_atik.add(s['atik_norm'])
-                atik_listesi.append(s['atik_norm'])
-            if s['tasima_no'] not in seen_no:
-                seen_no.add(s['tasima_no'])
-                no_listesi.append(s['tasima_no'])
-            if s['un_no'] and s['un_no'] not in seen_un:
-                seen_un.append(s['un_no'])
-                un_listesi.append(s['un_no'])
-
-        gonderimler.append(AtikGonderim(
-            tarih=ilk['tarih'],
-            tasiyici=ilk['tasiyici'],
-            plaka=ilk['plaka'],
-            alici=ilk.get('alici', ''),
-            gonderen=', '.join(dict.fromkeys(s['gonderen'] for s in satirlar if s.get('gonderen'))),
-            atik_kodlari=atik_listesi,
-            tasima_nolari=no_listesi,
-            un_nolar=un_listesi,
-            miktar_kg=toplam_miktar,
-            tasima_kategorisi=min_kategori,
-            _satirlar=satirlar,
-        ))
+    gonderimler = [_grup_olustur(satirlar) for satirlar in gruplar.values()]
 
     # Tarihe göre sırala
     gonderimler.sort(key=lambda g: g.tarih or datetime.min)

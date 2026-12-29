@@ -24,7 +24,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from core_logic import extract_pdf_data, process_pdfs, _DOCX_DESTEGI, docx_to_pdf, docx_to_pdf_batch, yuk_gruplari_gelen_excelden
+from core_logic import extract_pdf_data, process_pdfs, _DOCX_DESTEGI, docx_to_pdf, docx_to_pdf_batch, yuk_gruplari_gelen_excelden, eski_klasorleri_temizle, GECICI_ONEK
 from export_islem import export_oku, gelen_oku
 from gonderim_excel import process_export
 from gonderim_doldur import gonderim_dokumani_olustur
@@ -94,9 +94,12 @@ for key, default in [
         st.session_state[key] = default
 
 if st.session_state.calisma_klasoru is None:
-    st.session_state.calisma_klasoru = tempfile.mkdtemp(prefix="sefer_aktarim_")
+    eski_klasorleri_temizle(Path(tempfile.gettempdir()))
+    st.session_state.calisma_klasoru = tempfile.mkdtemp(prefix=GECICI_ONEK)
 
 CALISMA_KLASORU = Path(st.session_state.calisma_klasoru)
+CALISMA_KLASORU.mkdir(parents=True, exist_ok=True)
+os.utime(CALISMA_KLASORU)      # aktif oturumun klasörü temizliğe takılmasın
 
 # ---------------------------------------------------------------------------
 # SIDEBAR — Firma Bilgileri (her iki modülde de ortak)
@@ -436,7 +439,7 @@ if calistir:
                     logo_bytes=st.session_state.logo_bytes,
                     kontroller_onayli=st.session_state.get("bosaltma_kontrol_onay", False),
                 )
-                bosaltma_sonuc["_uyarilar"] = gelen_uyarilar
+                bosaltma_sonuc["_uyarilar"] = bosaltma_sonuc["uyarilar"] + gelen_uyarilar
 
                 bosaltma_sonuc["_excel_yolu"] = cikti_excel
                 bosaltma_sonuc["_log"] = log
@@ -493,7 +496,7 @@ if calistir:
                     sablon_docx = Path(__file__).parent / "Gonderim_Kontrol_Sablonu.docx"
                     pdf_klasor = CALISMA_KLASORU / "gonderim_kontrol"
                     pdf_klasor.mkdir(exist_ok=True)
-                    for g in gonderimler:
+                    for g in excel_sonuc["yeni_gruplar"]:
                         if g.tasima_nolari_str not in [u["tasima_no"] for u in uretilen_pdf]:
                             # Sadece yeni eklenenler için üret
                             try:
@@ -564,7 +567,7 @@ if calistir:
                     bosaltma_klasor = CALISMA_KLASORU / "gonderim_bosaltma_kontrol"
                     bosaltma_klasor.mkdir(exist_ok=True)
                     bosaltan_adi_g_val = st.session_state.get("bosaltan_adi_g", "")
-                    for g in gonderimler:
+                    for g in excel_sonuc["yeni_gruplar"]:
                         try:
                             guvenli_firma = re.sub(r'[^\w\s]', '', gonderici_firma_val)[:20].strip().replace(' ', '_')
                             dosya_adi_b = f"Bosaltma_{g.dosya_adi_parcasi}_{guvenli_firma}.docx"
@@ -622,7 +625,7 @@ if calistir:
                 excel_sonuc["_uretilen_pdf"] = uretilen_pdf
                 excel_sonuc["_uretilen_bosaltma_pdf"] = uretilen_bosaltma_pdf
                 excel_sonuc["_hatalar"] = hatalar
-                excel_sonuc["_uyarilar"] = uyarilar
+                excel_sonuc["_uyarilar"] = excel_sonuc["uyarilar"] + uyarilar
                 st.session_state.sonuc = {"tip": "gonderim", "veri": excel_sonuc}
 
     else:
@@ -651,7 +654,7 @@ if st.session_state.sonuc:
     hatalar = r.get("_hatalar") or []
     beklenen_form = 0
     if tip == "gonderim" and st.session_state.get("gonderim_docx_uret"):
-        beklenen_form = r["eklenen"] + r["atlanan"]
+        beklenen_form = r["eklenen"]
     uretilen_form = len(r.get("_uretilen_pdf") or [])
 
     # Hata varsa en üstte, kırmızı ve açık şekilde göster
@@ -671,7 +674,7 @@ if st.session_state.sonuc:
 
     # Uyarılar (gönderim ve GELEN-tabanlı boşaltma modülü)
     if r.get("_uyarilar"):
-        with st.expander(f"⚠️ {len(r['_uyarilar'])} Uyarı"):
+        with st.expander(f"⚠️ {len(r['_uyarilar'])} Uyarı", expanded=True):
             for u in r["_uyarilar"]:
                 st.caption(u)
 
