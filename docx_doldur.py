@@ -133,7 +133,7 @@ import base64
 # eski/örnek logonun yerine konur. Görsel çerçevenin boyutu/konumu şablonda
 # sabit kaldığından sayfa düzeni bozulmaz, sadece içerik görünmez olur.
 _SAYDAM_PIKSEL = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4XmP4//8/AwAI/AL+GwXmLwAAAABJRU5ErkJggg=="
 )
 
 
@@ -177,11 +177,14 @@ def kontrol_dokumani_olustur(
     sofor_adi: str = "",
     logo_bytes: Optional[bytes] = None,
     tasima_turu: str = "ADR-AMBALAJLI",
+    kontroller_onayli: bool = True,
 ) -> Path:
     """Şablon .docx dosyasını doldurup yeni bir dosya olarak kaydeder.
 
     Tarih parametreleri boş bırakılırsa ilgili placeholder olduğu gibi kalır
     (kullanıcı Word'de elle doldurabilir).
+    kontroller_onayli False ise "Evet" ve ✓ işaretleri basılmaz, kutular elle
+    doldurulmak üzere boş kalır; "İlgili Değil" seçimleri yine işaretlenir.
     """
     sablon_path = Path(sablon_path)
     cikti_path = Path(cikti_path)
@@ -199,7 +202,7 @@ def kontrol_dokumani_olustur(
     t0 = d.tables[0]
     ust_secimler = _ust_secimler(tasima_turu)
     for row_idx, secim in ust_secimler.items():
-        if row_idx >= len(t0.rows):
+        if row_idx >= len(t0.rows) or (secim == "Evet" and not kontroller_onayli):
             continue
         cell = t0.rows[row_idx].cells[0]
         for p in cell.paragraphs:
@@ -239,13 +242,13 @@ def kontrol_dokumani_olustur(
     # ---- Tablo 2: Sol/Sağ kontrol listeleri (11x6) ----
     t2 = d.tables[2]
 
-    for row_idx in SOL_TIK_SATIRLAR:
+    for row_idx in SOL_TIK_SATIRLAR if kontroller_onayli else ():
         if row_idx >= len(t2.rows):
             continue
         onay_cell = t2.rows[row_idx].cells[2]
         _set_cell_text_keep_format(onay_cell, TIK_ISARETI)
 
-    for row_idx in SAG_TIK_SATIRLAR:
+    for row_idx in SAG_TIK_SATIRLAR if kontroller_onayli else ():
         if row_idx >= len(t2.rows):
             continue
         onay_cell = t2.rows[row_idx].cells[5]

@@ -26,6 +26,8 @@ import openpyxl
 from openpyxl.styles import PatternFill, Font, Border, Alignment, Protection
 from openpyxl.drawing.image import Image as XLImage
 
+from export_islem import KONTROL_ET, sayi_coz, tarih_coz
+
 try:
     from docx_doldur import kontrol_dokumani_olustur
     _DOCX_DESTEGI = True
@@ -56,7 +58,7 @@ def yuk_gruplari_gelen_excelden(gonderimler: list, alici_unvan: str,
                 src_sofor="",
                 tasiyici_unvan=g.tasiyici,
                 gonderen_vn="",
-                gonderen=g.gonderen,
+                gonderen=s.get('gonderen') or g.gonderen,
                 alici_vn="",
                 alici=alici_unvan,
                 un_no=s.get('un_no', ''),
@@ -109,6 +111,30 @@ COL = {
     "miktar": 12, "birim": 13, "src_sofor": 20, "muayene_tarihi": 16,
     "muafiyet": 19, "bildirim_denetim": 21,
 }
+# Programın doldurmadığı sütunlar: kullanıcı elle girer, güncellemede korunur
+ELLE_SUTUNLAR = [c for c in range(1, MAX_COL + 1) if c not in COL.values()]
+
+# UN no → (taşıma kategorisi, ADR 1.1.3.6 puan çarpanı, tek başına sınır miktar)
+AKARYAKIT_MUAFIYET = {"1203": (2, 3, 333), "1202": (3, 1, 1000)}
+
+
+def akaryakit_muafiyet_metinleri(kalemler: list[tuple[str, float]]) -> list[str]:
+    """Aynı seferdeki (un_no, miktar) kalemleri için muafiyet metinleri.
+
+    ADR 1.1.3.6 puanı taşıma ünitesinin TOPLAMINA bakar: UN 1202 ve UN 1203
+    aynı seferdeyse puanları toplanır ve karar ikisi için ortaktır. Seferde
+    kategorisi bilinmeyen başka bir UN varsa toplam bilinemez → KONTROL ET.
+    UN 1202/1203 dışındaki kalemlerin metni boş döner.
+    """
+    puan = sum(m * AKARYAKIT_MUAFIYET[un][1] for un, m in kalemler if un in AKARYAKIT_MUAFIYET)
+    eksik = any((un and un not in AKARYAKIT_MUAFIYET) or (un in AKARYAKIT_MUAFIYET and m <= 0)
+                for un, m in kalemler)
+    kapsam = "HAYIR" if puan > 1000 else KONTROL_ET if eksik else "EVET"
+    return [
+        f"{kapsam}\n-TAŞIMA KATEGORİSİ-{AKARYAKIT_MUAFIYET[un][0]}\nSINIR {AKARYAKIT_MUAFIYET[un][2]}"
+        if un in AKARYAKIT_MUAFIYET else ""
+        for un, _ in kalemler
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -118,26 +144,28 @@ COL = {
 class Yuk:
     sefer_no: str; plaka: str; tarih: Optional[datetime]; src_sofor: str
     tasiyici_unvan: str; gonderen_vn: str; gonderen: str
-    alici_vn: str; alici: str; un_no: str; urun_adi: str; miktar: int
+    alici_vn: str; alici: str; un_no: str; urun_adi: str; miktar: float
     birim: str = "Lt"; tasima_turu: str = "ADR-TANK"
     plaka_sabit: str = ""           # PDF'den okunan orijinal plaka
     muayene_tarihi: Optional[datetime] = None
     muafiyet: str = ""
     bildirim: Optional[datetime] = None   # Sefer bildirim tarih/saati
+    mevcut_denetim: str = ""          # Mevcut listeden okunan bildirim denetim metni
+    elle_hucreler: Optional[dict] = None   # ELLE_SUTUNLAR: sütun → (değer, sayı biçimi)
     kontrol_dokumani_yolu: str = ""   # Sefer No hücresine eklenecek köprünün hedef yolu (göreceli)
 
     @property
     def bildirim_hatali(self) -> bool:
         """Bildirim, başlangıç (tarih) tarih-saatinden SONRA yapılmışsa hatalı."""
         if self.tarih is None or self.bildirim is None:
-            return False
+            return self.mevcut_denetim.startswith("HATALI")
         return self.bildirim > self.tarih
 
     @property
     def bildirim_denetim_metni(self) -> str:
         """Excel'in denetim sütununa yazılacak Türkçe açıklama."""
         if self.tarih is None or self.bildirim is None:
-            return ""
+            return self.mevcut_denetim
         if self.bildirim > self.tarih:
             b_str = self.bildirim.strftime("%d.%m.%Y %H:%M")
             t_str = self.tarih.strftime("%d.%m.%Y %H:%M")
@@ -177,20 +205,8 @@ class Yuk:
         }
 
     def _default_muafiyet(self) -> str:
-        """UN No ve miktara göre muafiyet metni.
-        ADR 1.1.3.6 taşıma kategorisi limit değerleri:
-          UN 1203 (Taşıma Kategorisi 2): sınır 333 (Lt/Kg)
-          UN 1202 (Taşıma Kategorisi 3): sınır 1000 (Lt/Kg)
-        Miktar sınır değere eşit veya altındaysa EVET (muafiyet kapsamında),
-        sınırı aşıyorsa HAYIR (muafiyet kapsamı dışında) yazılır.
-        """
-        if self.un_no == "1203":
-            kapsam = "EVET" if self.miktar <= 333 else "HAYIR"
-            return f"{kapsam}\n-TAŞIMA KATEGORİSİ-2\nSINIR 333"
-        elif self.un_no == "1202":
-            kapsam = "EVET" if self.miktar <= 1000 else "HAYIR"
-            return f"{kapsam}\n-TAŞIMA KATEGORİSİ-3\nSINIR 1000"
-        return ""
+        """Muafiyet metni verilmemişse kalemi tek başına değerlendirir."""
+        return akaryakit_muafiyet_metinleri([(self.un_no, self.miktar)])[0]
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +215,25 @@ class Yuk:
 def _re(pattern, text, group=1, flags=0):
     m = re.search(pattern, text, flags)
     return m.group(group).strip() if m else ""
+
+def _miktar_coz(metin: str, ton: bool = False) -> float:
+    """PDF'deki miktarı çözer; okunamazsa 0. Ton, kg'a çevrilir.
+
+    Tonajda tek nokta ondalık sayılır ('1.500 TON' = 1500 kg), diğer
+    birimlerde Türkçe binlik ayracıdır ('1.500 LT' = 1500 Lt).
+    """
+    metin = metin.strip(".,")
+    try:
+        if ton and re.fullmatch(r"\d+\.\d+", metin):
+            mik = float(metin)
+        else:
+            mik = sayi_coz(metin)
+    except ValueError:
+        return 0
+    if ton:
+        mik = round(mik * 1000, 3)
+    return int(mik) if mik == int(mik) else mik
+
 
 def extract_pdf_data(pdf_path: Path, tasima_turu_secimi: str = "ADR-AMBALAJLI") -> tuple[list[Yuk], str]:
     """PDF'den veri çıkarır. (yükler_listesi, plaka_sabit) döner.
@@ -266,34 +301,21 @@ def extract_pdf_data(pdf_path: Path, tasima_turu_secimi: str = "ADR-AMBALAJLI") 
         if birim_upper in ("LT", "LİTRE", "LITRE", "L"):
             birim = "Lt"
         elif birim_upper == "TON":
-            birim = "Ton"
+            birim = "KG"          # miktar aşağıda kg'a çevrilir
         elif birim_upper in ("ADET", "PARÇA", "SET"):
             birim = "Adet"
         else:
             birim = "KG"
-        # Miktarı normalize et: "1.400" → 1400, "1400,5" → 1400
-        try:
-            mik = int(float(mik_str.replace(".", "").replace(",", ".")))
-        except ValueError:
-            mik = 0
-        # Muafiyet metni — ADR 1.1.3.6 taşıma kategorisi limit değerleri.
-        # Miktar sınır değere eşit veya altındaysa EVET (muafiyet kapsamında),
-        # sınırı aşıyorsa HAYIR (muafiyet kapsamı dışında).
-        if un_no == "1203":
-            kapsam = "EVET" if mik <= 333 else "HAYIR"
-            muafiyet = f"{kapsam}\n-TAŞIMA KATEGORİSİ-2\nSINIR 333"
-        elif un_no == "1202":
-            kapsam = "EVET" if mik <= 1000 else "HAYIR"
-            muafiyet = f"{kapsam}\n-TAŞIMA KATEGORİSİ-3\nSINIR 1000"
-        else:
-            muafiyet = ""
+        mik = _miktar_coz(mik_str, ton=birim_upper == "TON")
         # Taşıma türü: UN 1202/1203 her zaman ADR-TANK, diğerleri arayüzden seçilen tür
         tasima_turu = "ADR-TANK" if un_no in ("1202", "1203") else tasima_turu_secimi
         yukler.append(Yuk(sefer_no=sefer_no, plaka=plaka, tarih=tarih, src_sofor=src,
                           tasiyici_unvan=unvan, gonderen_vn=gvn, gonderen=g,
                           alici_vn=avn, alici=a, un_no=un_no, urun_adi=urun, miktar=mik,
-                          birim=birim, plaka_sabit=plaka_sabit, muafiyet=muafiyet,
+                          birim=birim, plaka_sabit=plaka_sabit,
                           tasima_turu=tasima_turu, bildirim=bildirim))
+    for y, metin in zip(yukler, akaryakit_muafiyet_metinleri([(y.un_no, y.miktar) for y in yukler])):
+        y.muafiyet = metin
     return yukler, plaka_sabit
 
 
@@ -304,13 +326,16 @@ def _read_existing(ws):
     yukler, sefer_nolar = [], set()
     for row in range(DATA_START_ROW, ws.max_row + 1):
         raw = ws.cell(row=row, column=COL["sefer_no"]).value
-        if raw is None: continue
-        sn = str(raw)
-        sefer_nolar.add(sn)
+        if raw is None and not isinstance(ws.cell(row=row, column=COL["sira_no"]).value, (int, float)):
+            continue        # boş satır veya imza bloğu
+        sn = "" if raw is None else str(raw)
+        if sn:
+            sefer_nolar.add(sn)
         tv = ws.cell(row=row, column=COL["tasima_tarihi"]).value
         def cv(c): return ws.cell(row=row, column=c).value
-        try: mik = int(cv(COL["miktar"]) or 0)
-        except: mik = 0
+        mik = cv(COL["miktar"]) or 0
+        if not isinstance(mik, (int, float)):
+            mik = _miktar_coz(str(mik))
         mevcut_plaka = str(cv(COL["plaka"]) or "")
         muayene_t = cv(COL["muayene_tarihi"])
         muafiyet_val = str(cv(COL["muafiyet"]) or "")
@@ -319,7 +344,7 @@ def _read_existing(ws):
         mevcut_kontrol_yolu = sefer_no_cell.hyperlink.target if sefer_no_cell.hyperlink else ""
         yukler.append(Yuk(
             sefer_no=sn, plaka=mevcut_plaka,
-            tarih=tv if isinstance(tv, datetime) else None,
+            tarih=tarih_coz(tv),
             src_sofor=str(cv(COL["src_sofor"]) or ""),
             tasiyici_unvan=str(cv(COL["tasiyici_unvan"]) or ""),
             gonderen_vn=str(cv(COL["vergi_no"]) or ""),
@@ -330,9 +355,12 @@ def _read_existing(ws):
             miktar=mik, birim=str(cv(COL["birim"]) or "Lt"),
             tasima_turu=str(cv(COL["tasima_turu"]) or "ADR-TANK"),
             plaka_sabit=mevcut_plaka,
-            muayene_tarihi=muayene_t if isinstance(muayene_t, datetime) else None,
+            muayene_tarihi=tarih_coz(muayene_t),
             kontrol_dokumani_yolu=mevcut_kontrol_yolu,
             muafiyet=muafiyet_val,
+            mevcut_denetim=str(cv(COL["bildirim_denetim"]) or ""),
+            elle_hucreler={c: (cv(c), ws.cell(row=row, column=c).number_format)
+                           for c in ELLE_SUTUNLAR if cv(c) is not None},
         ))
     return yukler, sefer_nolar
 
@@ -398,6 +426,11 @@ def _rewrite(ws, yukler, style):
             # Çok satırlı metinler için wrap_text
             if isinstance(v, str) and "\n" in v:
                 cell.alignment = Alignment(wrapText=True)
+        # Kullanıcının elle doldurduğu sütunlar aynen korunur
+        for c, (v, bicim) in (y.elle_hucreler or {}).items():
+            cell = ws.cell(row=row, column=c)
+            cell.value = v
+            cell.number_format = bicim
         # Sefer No hücresine kontrol dökümanı köprüsü (varsa)
         if y.kontrol_dokumani_yolu:
             sefer_no_cell = ws.cell(row=row, column=COL["sefer_no"])
@@ -496,7 +529,8 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
                                    sofor_adi: str = "",
                                    docx_pdf_donustur: bool = False,
                                    logo_bytes: Optional[bytes] = None,
-                                   sefer_gruplari: Optional[list] = None) -> dict:
+                                   sefer_gruplari: Optional[list] = None,
+                                   kontroller_onayli: bool = True) -> dict:
     """
     ek_tarihler: plaka -> {
         "yangin_tup": "GG.AA.YYYY", "tmfb": "...", "adr_uygunluk": "...",
@@ -506,7 +540,8 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
     docx_cikti_klasor: docx dosyalarının kaydedileceği klasör (None ise excel ile aynı klasör).
     docx_pdf_donustur: True ise üretilen .docx ayrıca .pdf'e çevrilir (LibreOffice gerektirir,
         web/Streamlit ortamı için). Sonuçta hem docx hem pdf yolu döner.
-    sefer_gruplari: verilirse pdf_paths/extract_pdf_data YERİNE bu hazır gruplar kullanılır.
+    kontroller_onayli: False ise kontrol dökümanındaki onay kutuları boş bırakılır.
+    sefer_gruplari: verilirse pdf_paths'e EK OLARAK bu hazır gruplar da işlenir.
         Liste elemanları: (sefer_no: str, yukler: list[Yuk], plaka_sabit: str).
         Bu, PDF dışı kaynaklardan (örn. tesise GELEN atık export XLS'i) aynı Excel/Kontrol
         Dökümanı üretim mantığını yeniden kullanmayı sağlar.
@@ -524,17 +559,15 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
     docx_uretilen = 0
     uretilen_dosyalar = []  # [{"sefer_no": ..., "docx": Path, "pdf": Path|None}, ...]
 
-    if sefer_gruplari is not None:
-        kaynak = sefer_gruplari
-    else:
-        kaynak = []
-        for pdf in pdf_paths:
-            emit(f"📄 İşleniyor: {pdf.name}")
-            yukler, plaka_sabit = extract_pdf_data(pdf, tasima_turu_secimi=tasima_turu)
-            if not yukler:
-                emit(f"  ⚠ Yük bulunamadı, atlandı.")
-                continue
-            kaynak.append((yukler[0].sefer_no, yukler, plaka_sabit))
+    kaynak = []
+    for pdf in pdf_paths:
+        emit(f"📄 İşleniyor: {pdf.name}")
+        yukler, plaka_sabit = extract_pdf_data(pdf, tasima_turu_secimi=tasima_turu)
+        if not yukler:
+            emit(f"  ⚠ Yük bulunamadı, atlandı.")
+            continue
+        kaynak.append((yukler[0].sefer_no, yukler, plaka_sabit))
+    kaynak.extend(sefer_gruplari or [])
 
     for sn, yukler, plaka_sabit in kaynak:
         if not yukler:
@@ -571,7 +604,7 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
                     sablon_path=_resource_path("Bosaltma_Kontrol_Sablonu.docx"),
                     cikti_path=docx_yolu,
                     tarih=ilk.tarih.strftime("%d.%m.%Y") if ilk.tarih else "",
-                    gonderici_unvan=ilk.gonderen,
+                    gonderici_unvan=", ".join(dict.fromkeys(y.gonderen for y in yukler if y.gonderen)),
                     tasiyici_unvan=ilk.tasiyici_unvan,
                     plaka=plaka_sabit or ilk.plaka,
                     sefer_un_listesi=f"Sefer No: {sn} — {un_listesi}",
@@ -584,6 +617,7 @@ def process_pdfs(excel_path: Path, pdf_paths: list[Path], output_path: Path, log
                     sofor_adi=sofor_adi,
                     logo_bytes=logo_bytes,
                     tasima_turu=ilk.tasima_turu,
+                    kontroller_onayli=kontroller_onayli,
                 )
                 docx_uretilen += 1
                 emit(f"  📋 Kontrol dökümanı oluşturuldu → {docx_yolu.name}")

@@ -16,8 +16,6 @@ COPY . .
 
 # Render, PORT ortam değişkenini dışarıdan atar; Streamlit'i buna bağlıyoruz.
 ENV STREAMLIT_SERVER_HEADLESS=true \
-    STREAMLIT_SERVER_ENABLE_CORS=false \
-    STREAMLIT_SERVER_ENABLE_XSRF_PROTECTION=false \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
 
 EXPOSE 8501

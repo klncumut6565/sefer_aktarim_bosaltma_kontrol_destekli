@@ -28,7 +28,7 @@ Sütun haritası (başlık satırı = 6, veri = 7+):
 from __future__ import annotations
 
 from copy import copy
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -37,7 +37,7 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 import io
 
-from export_islem import AtikGonderim
+from export_islem import AtikGonderim, tarih_coz
 
 # Sütun numaraları (1-based)
 COL = {
@@ -67,26 +67,6 @@ DATA_START_ROW = 6
 ZEBRA_RENKLER = ['D9E1F2', 'FFFFFF']  # Mavi/Beyaz zebra
 
 
-def _excel_serial_to_datetime(serial_number: float) -> Optional[datetime]:
-    """Excel'deki serial tarih formatını datetime'a çevirir.
-    
-    Excel tarihleri 1900-01-01 itibaren gün sayısı olarak depolanır.
-    Örn: 46036.71840277778 = 2026-01-24 17:14:24
-    """
-    if not isinstance(serial_number, (int, float)):
-        return None
-    if serial_number < 1:
-        return None
-    
-    # Excel epoch: 1900-01-01 (bug: 1900 leap year diye kabul ediyor)
-    # Python: 1899-12-30 + n gün
-    excel_epoch = datetime(1899, 12, 30)
-    try:
-        return excel_epoch + timedelta(days=serial_number)
-    except (OverflowError, ValueError):
-        return None
-
-
 def _zebra_fill(renk_hex: str) -> PatternFill:
     return PatternFill(fill_type='solid', fgColor=renk_hex)
 
@@ -107,29 +87,47 @@ def _template_style(ws) -> dict:
     return stil
 
 
-def _read_existing(ws) -> tuple[list[dict], set[str]]:
-    """Mevcut Excel'deki veri satırlarını ve taşıma no listesini döndürür."""
-    satirlar = []
-    tasima_nolar = set()
+def _read_existing(ws) -> tuple[list[AtikGonderim], set[str], int]:
+    """Mevcut veri satırlarını tüm hücreleriyle okur.
+
+    Returns: (gonderimler, taşıma no kümesi, tanınmayan dolu satır sayısı)
+    Satır, Taşıma Evrağı No dolu ya da Sıra No sayı ise veri satırıdır. Önceki
+    çıktının imza bloğu yeniden üretildiği için atlanır.
+    """
+    gonderimler, tasima_nolar, taninmayan = [], set(), 0
     for row in range(DATA_START_ROW, ws.max_row + 1):
-        evraki = ws.cell(row=row, column=COL['evraki']).value
-        if not evraki:
-            break
-        evraki_str = str(evraki).strip()
-        satirlar.append(row)
-        # Taşıma No'ları ayır (virgülle birleştirilmiş olabilir)
-        for no in evraki_str.split(','):
-            tasima_nolar.add(no.strip())
-    return satirlar, tasima_nolar
+        hucreler = {c: (ws.cell(row=row, column=c).value, ws.cell(row=row, column=c).number_format)
+                    for c in range(1, max(ws.max_column, len(COL)) + 1)}
+        dolu = [v for v, _ in hucreler.values() if v not in (None, '')]
+        if not dolu:
+            continue
+        evraki = str(hucreler[COL['evraki']][0] or '').strip()
+        if not evraki and not isinstance(hucreler[COL['sira_no']][0], (int, float)):
+            if not any(str(v).startswith(('HAZIRLAYAN', 'KONTROL EDEN', 'ONAYLAYAN')) for v in dolu):
+                taninmayan += 1
+            continue
+        nolar = [n.strip() for n in evraki.split(',') if n.strip()]
+        tasima_nolar.update(nolar)
+        gonderimler.append(AtikGonderim(
+            tarih=tarih_coz(hucreler[COL['tarih']][0]),
+            tasiyici=str(hucreler[COL['tasiyici']][0] or ''),
+            plaka=str(hucreler[COL['plaka']][0] or ''),
+            alici='',
+            tasima_nolari=nolar,
+            mevcut_hucreler=hucreler,
+        ))
+    return gonderimler, tasima_nolar, taninmayan
 
 
 def _rewrite(ws, gonderimler: list[AtikGonderim], stil: dict,
              gonderici_adi: str = '', logo_bytes: Optional[bytes] = None) -> None:
     """Tüm veri satırlarını siler ve gonderimler listesinden yeniden yazar."""
-    # Mevcut veri satırlarını temizle
-    for row in range(ws.max_row, DATA_START_ROW - 1, -1):
-        if ws.cell(row=row, column=1).value is not None:
-            ws.delete_rows(row)
+    # Veri alanını (eski imza bloğu dahil) tamamen temizle
+    for alan in list(ws.merged_cells.ranges):
+        if alan.min_row >= DATA_START_ROW:
+            ws.unmerge_cells(str(alan))
+    if ws.max_row >= DATA_START_ROW:
+        ws.delete_rows(DATA_START_ROW, ws.max_row - DATA_START_ROW + 1)
 
     # Logo: şablonda önceden gömülü bir logo olabilir (örn. demo/örnek şablon).
     # Kullanıcı logo yüklemediyse bu eski logo kalmaya devam ederdi — bu yüzden
@@ -176,6 +174,10 @@ def _rewrite(ws, gonderimler: list[AtikGonderim], stil: dict,
             COL['miktar']: g.miktar_kg,
             COL['dolduran']: gonderici_adi,
         }
+        if g.mevcut_hucreler:
+            # Listede zaten olan satır: elle girilenler dahil aynen korunur
+            degerler = {c: v for c, (v, _) in g.mevcut_hucreler.items()}
+            degerler[COL['sira_no']] = sira
 
         for col, deger in degerler.items():
             cell = ws.cell(row=row, column=col, value=deger)
@@ -206,6 +208,9 @@ def _rewrite(ws, gonderimler: list[AtikGonderim], stil: dict,
             elif col == COL['evraki']:
                 cell.number_format = "@"
             
+            if g.mevcut_hucreler and col != COL['sira_no']:
+                cell.number_format = g.mevcut_hucreler[col][1]
+
             cell.fill = fill
 
         ws.row_dimensions[row].height = 45
@@ -238,10 +243,11 @@ def process_export(
     wb = openpyxl.load_workbook(str(sablon_excel_path))
     ws = wb.active
     stil = _template_style(ws)
-    if yeni_liste:
-        mevcut_satirlar, mevcut_tasima_nolar = [], set()
-    else:
-        mevcut_satirlar, mevcut_tasima_nolar = _read_existing(ws)
+    mevcut_gonderimler, mevcut_tasima_nolar = [], set()
+    if not yeni_liste:
+        mevcut_gonderimler, mevcut_tasima_nolar, taninmayan = _read_existing(ws)
+        if taninmayan:
+            emit(f'  ⚠ Mevcut listede sıra no ve taşıma no içermeyen {taninmayan} satır aktarılmadı.')
 
     yeni = []
     atlanan = 0
@@ -254,42 +260,6 @@ def process_export(
         else:
             yeni.append(g)
             emit(f'  ✓ {g.tasima_nolari_str} — {g.tarih_str} / {g.plaka} ({g.miktar_kg:.0f} kg)')
-
-    # Mevcut satırları da oku (yeniden sıralama için) — sadece güncelleme modunda
-    mevcut_gonderimler = []
-    if not yeni_liste:
-        for row in range(DATA_START_ROW, ws.max_row + 1):
-            if not ws.cell(row=row, column=COL['evraki']).value:
-                break
-            tarih_val = ws.cell(row=row, column=COL['tarih']).value
-            tasiyici_val = ws.cell(row=row, column=COL['tasiyici']).value or ''
-            plaka_val = ws.cell(row=row, column=COL['plaka']).value or ''
-            evraki_val = str(ws.cell(row=row, column=COL['evraki']).value or '')
-            miktar_val = ws.cell(row=row, column=COL['miktar']).value or 0
-            muafiyet_val = ws.cell(row=row, column=COL['muafiyet']).value or ''
-
-            un_ham = str(ws.cell(row=row, column=COL['un_no']).value or '')
-            un_listesi = [p.strip().removeprefix('UN ').strip() for p in un_ham.split(',') if p.strip()]
-
-            # Tarih dönüştürme: datetime veya Excel serial date
-            if isinstance(tarih_val, datetime):
-                tarih_dt = tarih_val
-            elif isinstance(tarih_val, (int, float)):
-                tarih_dt = _excel_serial_to_datetime(tarih_val)
-            else:
-                tarih_dt = None
-
-            g_mevcut = AtikGonderim(
-                tarih=tarih_dt,
-                tasiyici=str(tasiyici_val),
-                plaka=str(plaka_val),
-                alici='',
-                atik_kodlari=[str(ws.cell(row=row, column=COL['atik_kodu']).value or '')],
-                tasima_nolari=evraki_val.split(', '),
-                un_nolar=un_listesi,
-                miktar_kg=float(miktar_val),
-            )
-            mevcut_gonderimler.append(g_mevcut)
 
     tum = sorted(mevcut_gonderimler + yeni, key=lambda g: g.tarih or datetime.min)
     _rewrite(ws, tum, stil, gonderici_adi=gonderici_adi, logo_bytes=logo_bytes)
@@ -311,10 +281,6 @@ def process_export(
         cell.alignment = Alignment(horizontal='center', vertical='top', wrap_text=True)
         if col_num == 10:  # KONTROL EDEN — kalın yazı
             cell.font = Font(bold=True, size=10)
-    
-    # Boş imza satırları (4 boş satır)
-    for offset in range(1, 5):
-        pass  # Satırlar zaten boş olacak
     
     ws.row_dimensions[signature_row].height = 60
 

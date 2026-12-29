@@ -13,3 +13,15 @@ streamlit run app.py
 DOCX → PDF dönüşümü için LibreOffice gereklidir (Streamlit Cloud'da
 `packages.txt` ile otomatik kurulur; yerelde `apt install libreoffice` /
 `brew install libreoffice` gibi bir yolla kurulabilir).
+
+## Şifre koruması
+
+`APP_SIFRE` ortam değişkeni tanımlanırsa uygulama açılışta şifre sorar.
+Tanımlanmazsa herkese açık çalışır.
+
+## Testler
+
+```bash
+pip install pytest
+python -m pytest
+```

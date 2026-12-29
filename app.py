@@ -13,7 +13,9 @@ Yüklenen dosya tipine göre mod otomatik belirlenir:
 """
 from __future__ import annotations
 
+import hmac
 import io
+import os
 import re
 import sys
 import tempfile
@@ -36,6 +38,30 @@ st.set_page_config(
     page_icon="🚚",
     layout="wide",
 )
+
+# ---------------------------------------------------------------------------
+# Giriş — APP_SIFRE ortam değişkeni tanımlıysa şifre sorulur, değilse açık çalışır
+# ---------------------------------------------------------------------------
+APP_SIFRE = os.environ.get("APP_SIFRE", "")
+if APP_SIFRE and not st.session_state.get("giris_yapildi"):
+    st.title("🚚 Sefer Aktarım & Atık Gönderim")
+    with st.form("giris_formu"):
+        girilen = st.text_input("Şifre", type="password")
+        if st.form_submit_button("Giriş"):
+            if hmac.compare_digest(girilen.encode(), APP_SIFRE.encode()):
+                st.session_state.giris_yapildi = True
+                st.rerun()
+            st.error("Şifre hatalı.")
+    st.stop()
+
+
+def kontrol_onayi(key: str) -> bool:
+    """Onay kutularının ✓ basılması için kullanıcı beyanı (varsayılan: boş form)."""
+    onay = st.checkbox("Formdaki kontroller yapıldı, onay kutularını ✓ işaretle", key=key)
+    if not onay:
+        st.caption("İşaretlenmezse onay kutuları elle doldurulmak üzere boş basılır.")
+    return onay
+
 
 # ---------------------------------------------------------------------------
 # CSS
@@ -176,6 +202,10 @@ if yeni_mod and yeni_mod != st.session_state.mod:
 
 mod = st.session_state.get("mod")
 
+if export_dosya and (pdf_dosyalari or gelen_dosya):
+    st.warning("Atık Gönderim export dosyası bu çalıştırmada işlenmez. "
+               "Onu işlemek için PDF ve Gelen Atık dosyalarını kaldırın.")
+
 st.divider()
 
 # ---------------------------------------------------------------------------
@@ -209,6 +239,7 @@ if mod == "bosaltma":
                 st.success("✅ Aktif — her sefer için Kontrol Dökümanı (PDF) üretilecek.")
                 bosaltan_adi = st.text_input("Boşaltan Adı Soyadı", key="bosaltan_adi", placeholder="Ad Soyad")
                 sofor_adi = st.text_input("Taşıyıcı/Şoför Adı Soyadı", key="sofor_adi", placeholder="Ad Soyad")
+                kontrol_onayi("bosaltma_kontrol_onay")
             elif not _DOCX_DESTEGI:
                 st.warning("python-docx kurulu değil.")
             else:
@@ -225,11 +256,11 @@ if mod == "bosaltma":
     plaka_ek_tarihler: dict = {}
     plaka_muayene_tarihleri: dict = {}
 
-    if docx_uret and _DOCX_DESTEGI and pdf_dosyalari:
+    if docx_uret and _DOCX_DESTEGI and (pdf_dosyalari or gelen_dosya):
         st.divider()
         st.subheader("🗓️ Araç Muayene ve Geçerlilik Tarihleri")
         gecici_plakalar = []
-        for pf in pdf_dosyalari:
+        for pf in pdf_dosyalari or []:
             try:
                 tmp_path = CALISMA_KLASORU / pf.name
                 tmp_path.write_bytes(pf.getvalue())
@@ -238,6 +269,15 @@ if mod == "bosaltma":
                     gecici_plakalar.append((plaka, pf.name))
             except Exception:
                 pass
+        if gelen_dosya:
+            try:
+                tmp_gelen = CALISMA_KLASORU / gelen_dosya.name
+                tmp_gelen.write_bytes(gelen_dosya.getvalue())
+                for g in gelen_oku(tmp_gelen)[0]:
+                    if g.plaka not in [p[0] for p in gecici_plakalar]:
+                        gecici_plakalar.append((g.plaka, gelen_dosya.name))
+            except Exception as e:
+                st.error(f"Gelen dosyası okunamadı: {e}")
 
         for i in range(0, len(gecici_plakalar), 2):
             cift = gecici_plakalar[i:i + 2]
@@ -247,39 +287,6 @@ if mod == "bosaltma":
                     with st.container(border=True):
                         st.markdown(f"**🚛 Plaka: {plaka}**")
                         st.caption(pdf_adi)
-                        ara = st.text_input("Ara Muayene Tarihi", key=f"ara_{plaka}", placeholder="GG.AA.YYYY")
-                        yangin = st.text_input("Yangın Tüpü Geçerlilik", key=f"yangin_{plaka}", placeholder="GG.AA.YYYY")
-                        tmfb = st.text_input("TMFB Geçerlilik", key=f"tmfb_{plaka}", placeholder="GG.AA.YYYY")
-                        periyodik = st.text_input("Periyodik Muayene", key=f"periyodik_{plaka}", placeholder="GG.AA.YYYY")
-                        adr = st.text_input("ADR Uygunluk Geçerlilik", key=f"adr_{plaka}", placeholder="GG.AA.YYYY")
-                    if ara:
-                        plaka_muayene_tarihleri[plaka] = ara
-                    ek = {}
-                    if yangin: ek["yangin_tup"] = yangin
-                    if tmfb: ek["tmfb"] = tmfb
-                    if adr: ek["adr_uygunluk"] = adr
-                    if periyodik: ek["periyodik_muayene"] = periyodik
-                    if ek:
-                        plaka_ek_tarihler[plaka] = ek
-
-    elif docx_uret and _DOCX_DESTEGI and gelen_dosya:
-        st.divider()
-        st.subheader("🗓️ Araç Muayene ve Geçerlilik Tarihleri")
-        try:
-            tmp_gelen = CALISMA_KLASORU / gelen_dosya.name
-            tmp_gelen.write_bytes(gelen_dosya.getvalue())
-            gelen_on, _ = gelen_oku(tmp_gelen)
-            gecici_plakalar = list(dict.fromkeys(g.plaka for g in gelen_on))
-        except Exception:
-            gecici_plakalar = []
-
-        for i in range(0, len(gecici_plakalar), 2):
-            cift = gecici_plakalar[i:i + 2]
-            grid_cols = st.columns(2)
-            for col, plaka in zip(grid_cols, cift):
-                with col:
-                    with st.container(border=True):
-                        st.markdown(f"**🚛 Plaka: {plaka}**")
                         ara = st.text_input("Ara Muayene Tarihi", key=f"ara_{plaka}", placeholder="GG.AA.YYYY")
                         yangin = st.text_input("Yangın Tüpü Geçerlilik", key=f"yangin_{plaka}", placeholder="GG.AA.YYYY")
                         tmfb = st.text_input("TMFB Geçerlilik", key=f"tmfb_{plaka}", placeholder="GG.AA.YYYY")
@@ -340,6 +347,7 @@ elif mod == "gonderim":
                 st.success("✅ Aktif — her Tarih+Plaka+Taşıyıcı grubu için PDF üretilecek.")
                 gonderici_adi = st.text_input("Gönderen Adı Soyadı", key="gonderici_adi", placeholder="Ad Soyad")
                 sofor_adi_g = st.text_input("Taşıyıcı/Şoför Adı Soyadı", key="sofor_adi_g", placeholder="Ad Soyad")
+                kontrol_onayi("gonderim_kontrol_onay")
             else:
                 st.caption("İşaretlerseniz gönderen ve şoför bilgilerini girin.")
 
@@ -353,6 +361,7 @@ elif mod == "gonderim":
             if gonderim_bosaltma_uret and _DOCX_DESTEGI:
                 st.success("✅ Aktif — aynı şablon (Boşaltma Kontrol Dökümanı) her grup için de üretilecek.")
                 bosaltan_adi_g = st.text_input("Boşaltan Adı Soyadı", key="bosaltan_adi_g", placeholder="Ad Soyad")
+                kontrol_onayi("gonderim_bosaltma_kontrol_onay")
             elif not _DOCX_DESTEGI:
                 st.warning("python-docx kurulu değil.")
             else:
@@ -373,7 +382,7 @@ if calistir:
             st.error("Lütfen bir Excel dosyası yükleyin.")
         elif not pdf_dosyalari and not gelen_dosya:
             st.error("Lütfen en az bir PDF veya Tesise Gelen Atıklar Export dosyası yükleyin.")
-        elif gelen_dosya and not pdf_dosyalari and not st.session_state.get("alici_unvan_gelen", "").strip():
+        elif gelen_dosya and not st.session_state.get("alici_unvan_gelen", "").strip():
             st.error("Lütfen Alıcı Firma Unvanı (tesisin kendi unvanı) girin.")
         else:
             with st.spinner("İşleniyor…"):
@@ -388,30 +397,15 @@ if calistir:
 
                 log = []
 
-                if pdf_dosyalari:
-                    pdf_yollari = []
-                    for pf in pdf_dosyalari:
-                        p = CALISMA_KLASORU / pf.name
-                        p.write_bytes(pf.getvalue())
-                        pdf_yollari.append(p)
+                pdf_yollari = []
+                for pf in pdf_dosyalari or []:
+                    p = CALISMA_KLASORU / pf.name
+                    p.write_bytes(pf.getvalue())
+                    pdf_yollari.append(p)
 
-                    bosaltma_sonuc = process_pdfs(
-                        excel_path=excel_yolu,
-                        pdf_paths=pdf_yollari,
-                        output_path=cikti_excel,
-                        log_cb=log.append,
-                        muayene_tarihleri=plaka_muayene_tarihleri,
-                        tasima_turu=tasima_turu,
-                        ek_tarihler=plaka_ek_tarihler,
-                        docx_uret=docx_uret,
-                        docx_cikti_klasor=CALISMA_KLASORU / "kontrol_dokumanlari",
-                        bosaltan_adi=st.session_state.get("bosaltan_adi", ""),
-                        sofor_adi=st.session_state.get("sofor_adi", ""),
-                        docx_pdf_donustur=True,
-                        logo_bytes=st.session_state.logo_bytes,
-                    )
-                else:
-                    # ---- Tesise GELEN Atıklar Export XLS/XLSX ----
+                # ---- Tesise GELEN Atıklar Export XLS/XLSX ----
+                sefer_gruplari, gelen_uyarilar = [], []
+                if gelen_dosya:
                     tmp_gelen = CALISMA_KLASORU / gelen_dosya.name
                     tmp_gelen.write_bytes(gelen_dosya.getvalue())
                     try:
@@ -419,29 +413,30 @@ if calistir:
                     except Exception as e:
                         st.error(f"Gelen dosyası okunamadı: {e}")
                         st.stop()
-
-                    alici_unvan_val = st.session_state.get("alici_unvan_gelen", "").strip()
                     sefer_gruplari = yuk_gruplari_gelen_excelden(
-                        gelen_gruplar, alici_unvan=alici_unvan_val, tasima_turu=tasima_turu,
+                        gelen_gruplar,
+                        alici_unvan=st.session_state.get("alici_unvan_gelen", "").strip(),
+                        tasima_turu=tasima_turu,
                     )
 
-                    bosaltma_sonuc = process_pdfs(
-                        excel_path=excel_yolu,
-                        pdf_paths=[],
-                        sefer_gruplari=sefer_gruplari,
-                        output_path=cikti_excel,
-                        log_cb=log.append,
-                        muayene_tarihleri=plaka_muayene_tarihleri,
-                        tasima_turu=tasima_turu,
-                        ek_tarihler=plaka_ek_tarihler,
-                        docx_uret=docx_uret,
-                        docx_cikti_klasor=CALISMA_KLASORU / "kontrol_dokumanlari",
-                        bosaltan_adi=st.session_state.get("bosaltan_adi", ""),
-                        sofor_adi=st.session_state.get("sofor_adi", ""),
-                        docx_pdf_donustur=True,
-                        logo_bytes=st.session_state.logo_bytes,
-                    )
-                    bosaltma_sonuc["_uyarilar"] = gelen_uyarilar
+                bosaltma_sonuc = process_pdfs(
+                    excel_path=excel_yolu,
+                    pdf_paths=pdf_yollari,
+                    sefer_gruplari=sefer_gruplari,
+                    output_path=cikti_excel,
+                    log_cb=log.append,
+                    muayene_tarihleri=plaka_muayene_tarihleri,
+                    tasima_turu=tasima_turu,
+                    ek_tarihler=plaka_ek_tarihler,
+                    docx_uret=docx_uret,
+                    docx_cikti_klasor=CALISMA_KLASORU / "kontrol_dokumanlari",
+                    bosaltan_adi=st.session_state.get("bosaltan_adi", ""),
+                    sofor_adi=st.session_state.get("sofor_adi", ""),
+                    docx_pdf_donustur=True,
+                    logo_bytes=st.session_state.logo_bytes,
+                    kontroller_onayli=st.session_state.get("bosaltma_kontrol_onay", False),
+                )
+                bosaltma_sonuc["_uyarilar"] = gelen_uyarilar
 
                 bosaltma_sonuc["_excel_yolu"] = cikti_excel
                 bosaltma_sonuc["_log"] = log
@@ -517,6 +512,7 @@ if calistir:
                                     sofor_adi=sofor_adi_g_val,
                                     logo_bytes=st.session_state.logo_bytes,
                                     un_miktar_str=g.un_miktar_str,
+                                    kontroller_onayli=st.session_state.get("gonderim_kontrol_onay", False),
                                 )
                                 # PDF dönüşümü burada tek tek yapılmıyor — tüm
                                 # dökümanlar üretildikten sonra TOPLU olarak
@@ -585,6 +581,7 @@ if calistir:
                                 sofor_adi=sofor_adi_g_val,
                                 logo_bytes=st.session_state.logo_bytes,
                                 tasima_turu="ADR-AMBALAJLI",
+                                kontroller_onayli=st.session_state.get("gonderim_bosaltma_kontrol_onay", False),
                             )
                             uretilen_bosaltma_pdf.append({
                                 "tasima_no": g.tasima_nolari_str,

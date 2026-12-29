@@ -84,7 +84,7 @@ import base64
 # 1x1 tamamen saydam PNG — logo yüklenmediğinde şablonda gömülü olan (varsa)
 # eski/örnek logonun yerine konur; alan boş görünür, sayfa düzeni bozulmaz.
 _SAYDAM_PIKSEL = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4XmP4//8/AwAI/AL+GwXmLwAAAABJRU5ErkJggg=="
 )
 
 
@@ -152,6 +152,7 @@ def gonderim_dokumani_olustur(
     sofor_adi: str = '',
     logo_bytes: Optional[bytes] = None,
     un_miktar_str: str = '',   # ör. "UN 3509 • 2300 kg, UN 3077 • 780 kg"
+    kontroller_onayli: bool = True,
 ) -> Path:
     """
     Gönderim Kontrol Dökümanı şablonunu doldurup .docx olarak kaydeder.
@@ -167,6 +168,7 @@ def gonderim_dokumani_olustur(
         gonderici_adi: Belgenin altındaki Gönderen adı soyadı
         sofor_adi: Taşıyıcı/Şoför adı soyadı
         logo_bytes: Firma logosu ham bytes (None ise değiştirilmez)
+        kontroller_onayli: False ise "Evet" ve ✓ işaretleri basılmaz (elle doldurulur)
     """
     d = docx.Document(str(sablon_path))
 
@@ -204,7 +206,7 @@ def gonderim_dokumani_olustur(
     # ---- Table 0: Üst 3 checkbox (Evet/İlgili Değil/İlgili Değil) ----
     t0 = d.tables[0]
     for row_idx, secim in UST_SECIMLER.items():
-        if row_idx < len(t0.rows):
+        if row_idx < len(t0.rows) and (secim != 'Evet' or kontroller_onayli):
             _fill_checkbox(t0.rows[row_idx].cells[0], secim)
 
     # ---- Table 1: Tarih/Firma/Plaka bilgileri ----
@@ -239,13 +241,13 @@ def gonderim_dokumani_olustur(
 
     # ---- Table 2: Gönderen-Paketleyen / Yükleyen onay kutucukları ----
     t2 = d.tables[2]
-    for row_idx in GONDEREN_TIK_SATIRLAR:
+    for row_idx in GONDEREN_TIK_SATIRLAR if kontroller_onayli else ():
         if row_idx < len(t2.rows):
             _write_cell(t2.rows[row_idx].cells[2], TIK)
     for row_idx in GONDEREN_ID_SATIRLAR:
         if row_idx < len(t2.rows):
             _write_cell(t2.rows[row_idx].cells[2], ID)
-    for row_idx in YUKLEYEN_TIK_SATIRLAR:
+    for row_idx in YUKLEYEN_TIK_SATIRLAR if kontroller_onayli else ():
         if row_idx < len(t2.rows):
             _write_cell(t2.rows[row_idx].cells[5], TIK)
 
